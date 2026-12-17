@@ -10,18 +10,13 @@ repository = "https://github.com/Daksh14/croc-look"
 
 [dependencies]
 # Terminal
-clap = { version = "3.2.16", features = ["derive"] }
-ctrlc = { version = "3.2.0", features = ["termination"] }
-crossterm = "0.24.0"
-loading = "0.3.0"
-bat = "0.21.0"
-tui = "0.18"
+clap = { version = "4.6", features = ["derive"] }
+ratatui = "0.30"
+loading = "0.4"
 
 # Parsing
-syn = { version = "1.0.99", features = ["full"] }
-proc-macro2 = "1.0.43"
+proc-macro2 = "1.0.107"
 
 # Misc
-hotwatch = "0.4.6"
-crossbeam = { version = "0.8.2" }
-crossbeam-channel = "0.4.0"
+hotwatch = "0.5"
+crossbeam-channel = "0.5"

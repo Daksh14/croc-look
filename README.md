@@ -34,13 +34,18 @@ struct<T> {
 ```
 So the value for this flag can be either `Clone`, `Debug` or whatever trait your `MyTrait` derive macro is implementing
 
-2. `--impl-for` or `-i`: This helps you narrow down your search for a trait impl for the flag mentioned above. If you have multiple structs deriving your trait then you can do `croc-look --trait-impl Clone -i <your-struct-name>` and get the impl for the struct you want.
+2. `--impl-for` or `-i`: This helps you narrow down your search for a trait impl for the flag mentioned above. If you have multiple structs deriving your trait then you can do `croc-look --trait-impl Clone -i <your-struct-name>` and get the impl for the struct you want. It also narrows down `--function` (see below). It needs `--trait-impl` or `--function`.
 
 3. `--structure` or `-s`: If you want to expand a _particlar_ struct. This is useful when a macro is manupilating the struct itself, like adding fields, etc.
 
 4. `--path` or `-p`: (requies [cargo expand](https://github.com/dtolnay/cargo-expand) to be installed) Use `cargo expand <path>` internally to narrow down code to modules. eg `croc-look -p cmd -t Clone -i Context` (This finds the impl Clone for Context in cmd module)
 
-5. `--function` or `-f`: For expanding a function.
+5. `--function` or `-f`: For expanding a function. Combine it with `--trait-impl` and/or `--impl-for` to pick a method out of a particular impl, instead of the first function with that name in the crate:
+```
+croc-look -t Debug -i Foo -f fmt   # fn fmt in impl Debug for Foo
+croc-look -t Display -f fmt        # fn fmt in the first impl Display
+croc-look -i Foo -f new            # fn new in an impl for Foo, inherent (impl Foo) or of a trait
+```
 
 6. `--binary` or `-b`: To expand a `cargo --bin BINARY`, if not specified then `--lib` is used
 

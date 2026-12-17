@@ -1,10 +1,11 @@
-use crate::locate::{loc_function, loc_struct, loc_trait_impl};
+use crate::locate::{loc_function, loc_impl, loc_struct, ImplFilter};
 use crate::{error_other, Args};
 
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Result, Write};
 use std::process::{Command, Stdio};
 
-use crossbeam::channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use proc_macro2::TokenStream;
 
 // Interrupt channel
 pub type ChannelSender = Sender<Event>;
@@ -43,56 +44,66 @@ impl Context {
 
     // to format code using rustfmt (requires rustfmt to be installed)
     pub fn format_code(&self, code: &str) -> Result<String> {
-        let cmd = Command::new("echo")
-            .arg(code)
+        let formatted = Command::new("rustfmt")
+            .args(["--edition", "2021"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped())
+            .spawn()
+            .and_then(|mut rustfmt| {
+                // UNWRAP: stdin is piped; dropping it closes the pipe so rustfmt can finish
+                rustfmt.stdin.take().unwrap().write_all(code.as_bytes())?;
+                rustfmt.wait_with_output()
+            });
 
-        if let Some(stdout) = cmd.stdout {
-            let res = match Command::new("rustfmt").stdin(stdout).output() {
-                Ok(e) if e.status.success() => {
-                    return Ok(String::from_utf8_lossy(&e.stdout).to_string());
-                }
-                Ok(e) => Err(error_other(format!(
-                    "Cannot format code, stdout: {}, stderr: {}",
-                    String::from_utf8_lossy(&e.stdout),
-                    String::from_utf8_lossy(&e.stderr)
-                ))),
-                Err(e) => Err(error_other(format!("Cannot format code: {}", e))),
-            };
+        let res = match formatted {
+            Ok(e) if e.status.success() => {
+                return Ok(String::from_utf8_lossy(&e.stdout).to_string());
+            }
+            Ok(e) => Err(error_other(format!(
+                "Cannot format code, stdout: {}, stderr: {}",
+                String::from_utf8_lossy(&e.stdout),
+                String::from_utf8_lossy(&e.stderr)
+            ))),
+            Err(e) => Err(error_other(format!("Cannot format code: {}", e))),
+        };
 
-            // failed since not returned
-            self.send(Event::Interrupt)?;
-            res
-        } else {
-            self.send(Event::Interrupt)?;
-            Err(error_other("Cannot read stdout".to_string()))
-        }
+        // failed since not returned
+        self.send(Event::Interrupt)?;
+        res
     }
 
     pub fn c_trait(&self, ident: &str, impl_for: Option<&str>) -> Result<String> {
-        let code = expand(&self.args)?;
-        loc_trait_impl(ident, syn::parse_str(&code).unwrap(), impl_for)
-            .as_ref()
-            .map(|e| self.format_code(e))
-            .ok_or_else(|| Error::from(ErrorKind::NotFound))?
+        let filter = ImplFilter {
+            trait_name: Some(ident),
+            impl_for,
+        };
+        let found = loc_impl(expand_tokens(&self.args)?, filter);
+        self.format_found(found, "trait impl")
     }
 
     pub fn c_struct(&self, ident: &str) -> Result<String> {
-        let code = expand(&self.args)?;
-        loc_struct(ident, syn::parse_str(&code).unwrap())
-            .as_ref()
-            .map(|e| self.format_code(e))
-            .ok_or_else(|| Error::from(ErrorKind::NotFound))?
+        let found = loc_struct(ident, expand_tokens(&self.args)?);
+        self.format_found(found, "struct")
     }
 
-    pub fn c_func(&self, ident: &str) -> Result<String> {
-        let code = expand(&self.args)?;
-        loc_function(ident, syn::parse_str(&code).unwrap())
-            .as_ref()
-            .map(|e| self.format_code(e))
-            .ok_or_else(|| Error::from(ErrorKind::NotFound))?
+    /// `filter` narrows the search down to the functions of matching impl blocks
+    pub fn c_func(&self, ident: &str, filter: ImplFilter) -> Result<String> {
+        let found = loc_function(ident, expand_tokens(&self.args)?, filter);
+        self.format_found(found, "function")
     }
+
+    fn format_found(&self, found: Option<String>, kind: &str) -> Result<String> {
+        let code = found
+            .ok_or_else(|| error_other(format!("Cannot find the {} in the expanded code", kind)))?;
+        self.format_code(&code)
+    }
+}
+
+fn expand_tokens(args: &Args) -> Result<TokenStream> {
+    expand(args)?
+        .parse()
+        .map_err(|e| error_other(format!("Cannot tokenize the expanded code: {}", e)))
 }
 
 // requires nightly

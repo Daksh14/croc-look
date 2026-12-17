@@ -1,7 +1,6 @@
 use std::time::Instant;
 
-use tui::{
-    backend::Backend,
+use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout},
     style::{Color, Style},
     widgets::{Block, Borders, Paragraph, Wrap},
@@ -44,7 +43,7 @@ impl CrocTui {
         let mut line_array = Vec::new();
 
         code_block.lines().for_each(|e| {
-            line_array.push(e.len() - 1);
+            line_array.push(e.len());
             lines += 1;
         });
 
@@ -63,7 +62,7 @@ impl CrocTui {
         self
     }
 
-    pub fn components(&self, now: Instant) -> (Paragraph, Paragraph, Paragraph) {
+    pub fn components(&self, now: Instant) -> Components<'_> {
         let paragraph = Paragraph::new(&*self.expanding)
             .block(Block::default().title("Expanding").borders(Borders::ALL))
             .style(Style::default().fg(Color::White).bg(Color::Black))
@@ -86,15 +85,15 @@ impl CrocTui {
         (paragraph, code_block, info)
     }
 
-    pub fn scroll_code_block_and_render<B: Backend>(&self, f: &mut Frame<B>, now: Instant) {
+    pub fn scroll_code_block_and_render(&self, f: &mut Frame, now: Instant) {
         let components = self.components(now);
         let scrolled = components.1.clone().scroll(self.scroll.offset());
 
         self.render(f, (components.0, scrolled, components.2))
     }
 
-    pub fn render<B: Backend>(&self, f: &mut Frame<B>, components: Components) {
-        let chunks = self.layout.split(f.size());
+    pub fn render(&self, f: &mut Frame, components: Components) {
+        let chunks = self.layout.split(f.area());
 
         let (paragraph, code_block, info) = components;
 

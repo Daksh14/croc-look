@@ -3,8 +3,10 @@ use crate::{error_other, Context, Event as LookEvent};
 use std::io::Result;
 use std::thread;
 
-use crossterm::event::{read, Event as CrossTermEvent, KeyCode, KeyEvent, KeyModifiers};
-use hotwatch::{Event, Hotwatch};
+use hotwatch::{Event, EventKind, Hotwatch};
+use ratatui::crossterm::event::{
+    read, Event as CrossTermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+};
 
 pub fn watch(path: &str, ctx: &Context) -> Result<Hotwatch> {
     let mut hotwatch =
@@ -13,8 +15,9 @@ pub fn watch(path: &str, ctx: &Context) -> Result<Hotwatch> {
     let ctx = ctx.clone();
 
     hotwatch
-        .watch(path, move |event| {
-            if let Event::Write(_) = event {
+        .watch(path, move |event: Event| {
+            // editors that save by replacing the file make a new one
+            if let EventKind::Modify(_) | EventKind::Create(_) = event.kind {
                 let _ = ctx.send(LookEvent::FileUpdate);
             }
         })
@@ -27,46 +30,27 @@ pub fn watch_events(ctx: &Context) -> Result<()> {
     let ctx = ctx.clone();
 
     thread::spawn(move || loop {
-        match read() {
+        let event = match read() {
+            // some terminals report key releases too
             Ok(CrossTermEvent::Key(KeyEvent {
-                code: KeyCode::Char('q'),
+                code,
                 modifiers: KeyModifiers::NONE,
-            })) => return ctx.send(LookEvent::Interrupt),
-            Ok(CrossTermEvent::Key(KeyEvent {
-                code: KeyCode::Up,
-                modifiers: KeyModifiers::NONE,
-            })) => {
-                ctx.send(LookEvent::KeyArrowUp)?;
-            }
-            Ok(CrossTermEvent::Key(KeyEvent {
-                code: KeyCode::Down,
-                modifiers: KeyModifiers::NONE,
-            })) => {
-                ctx.send(LookEvent::KeyArrowDown)?;
-            }
-            Ok(CrossTermEvent::Key(KeyEvent {
-                code: KeyCode::Right,
-                modifiers: KeyModifiers::NONE,
-            })) => {
-                ctx.send(LookEvent::KeyArrowRight)?;
-            }
-            Ok(CrossTermEvent::Key(KeyEvent {
-                code: KeyCode::Left,
-                modifiers: KeyModifiers::NONE,
-            })) => {
-                ctx.send(LookEvent::KeyArrowLeft)?;
-            }
-            Ok(CrossTermEvent::Key(KeyEvent {
-                code: KeyCode::Char('r'),
-                modifiers: KeyModifiers::NONE,
-            })) => {
-                ctx.send(LookEvent::FileUpdate)?;
-            }
-            Ok(CrossTermEvent::Resize(_, _)) => {
-                ctx.send(LookEvent::Resize)?;
-            }
-            _ => (),
-        }
+                kind: KeyEventKind::Press,
+                ..
+            })) => match code {
+                KeyCode::Char('q') => return ctx.send(LookEvent::Interrupt),
+                KeyCode::Char('r') => LookEvent::FileUpdate,
+                KeyCode::Up => LookEvent::KeyArrowUp,
+                KeyCode::Down => LookEvent::KeyArrowDown,
+                KeyCode::Right => LookEvent::KeyArrowRight,
+                KeyCode::Left => LookEvent::KeyArrowLeft,
+                _ => continue,
+            },
+            Ok(CrossTermEvent::Resize(_, _)) => LookEvent::Resize,
+            _ => continue,
+        };
+
+        ctx.send(event)?;
     });
 
     Ok(())

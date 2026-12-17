@@ -2,19 +2,20 @@
 
 use crate::cmd::{Context, Event};
 use crate::croc_tui::CrocTui;
+use crate::locate::ImplFilter;
 use crate::watch::{watch, watch_events};
 
-use std::io::{self, Error, ErrorKind, Result, Stdout};
+use std::io::{self, Error, Result, Stdout};
 use std::time::Instant;
 
-use clap::Parser;
-use crossterm::{
+use clap::{ArgGroup, Parser};
+use hotwatch::Hotwatch;
+use loading::{Loading, Spinner};
+use ratatui::crossterm::{
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use hotwatch::Hotwatch;
-use loading::Loading;
-use tui::{backend::CrosstermBackend, Terminal};
+use ratatui::{backend::CrosstermBackend, Terminal};
 
 mod cmd;
 mod croc_tui;
@@ -24,29 +25,38 @@ mod watch;
 type CrocTerminal = Terminal<CrosstermBackend<Stdout>>;
 
 #[derive(Parser, Debug, Clone)]
-#[clap(author, version, about, long_about = None)]
+#[command(author, version, about, long_about = None)]
+#[command(group(
+    ArgGroup::new("target")
+        .required(true)
+        .multiple(true)
+        .args(["trait_impl", "structure", "function"])
+))]
+#[command(group(ArgGroup::new("impl_scope").multiple(true).args(["trait_impl", "function"])))]
 pub struct Args {
-    /// Trait to expand, choose the trait your proc macro is implementing
-    #[clap(short, long, value_parser)]
+    /// Trait to expand, choose the trait your proc macro is implementing.
+    /// With --function, only look for the function inside impls of this trait
+    #[arg(short, long)]
     trait_impl: Option<String>,
-    /// Find the struct for which the impl is for (won't work if trait-impl (-t) is not set)
-    #[clap(short, long, value_parser)]
+    /// Type the impl is for, to narrow down --trait-impl or --function
+    /// (with --function alone, inherent impls like `impl Foo` count too)
+    #[arg(short, long, requires = "impl_scope")]
     impl_for: Option<String>,
     /// Pass the --binary BINARY flag to cargo rustc to expand lib, if not specified, --lib is used
-    #[clap(short, long, value_parser)]
+    #[arg(short, long)]
     binary: Option<String>,
     /// Use cargo expand <path>
-    #[clap(short, long, value_parser)]
+    #[arg(short, long)]
     path: Option<String>,
     /// Struct macro to expand
-    #[clap(short, long, value_parser)]
+    #[arg(short, long)]
     structure: Option<String>,
-    /// function to expand
-    #[clap(short, long, value_parser)]
+    /// Function to expand, narrow it down to a method with --trait-impl and/or --impl-for
+    #[arg(short, long)]
     function: Option<String>,
     /// Path of the dir/file to watch, if specified then the proc macro output is logged
     /// if a change is detected
-    #[clap(short, long, value_parser)]
+    #[arg(short, long)]
     watch: Option<String>,
 }
 
@@ -54,16 +64,9 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let ctx = Context::new(args);
     let now = Instant::now();
-    let (code, ident) = look(&ctx)?;
-
-    if ctx.args.structure.is_none() && ctx.args.trait_impl.is_none() && ctx.args.function.is_none()
-    {
-        return Err(error_other(
-            "No proc_macro, struct or function provided".to_string(),
-        ));
-    }
 
     if let Some(ref file) = ctx.args.watch {
+        let (code, ident) = look(&ctx)?;
         enable_raw_mode()?;
 
         let mut stdout = io::stdout();
@@ -98,15 +101,15 @@ fn main() -> Result<()> {
             }
         }
     } else {
-        let now = Instant::now();
-        let loading = Loading::default();
-
+        // stderr, to keep stdout to the code
+        let loading = Loading::with_stderr(Spinner::default());
         loading.info("Running..");
+        let looked = look(&ctx);
         loading.end();
 
         println!(
             "\n{}\n\nFinished in {}ms",
-            look(&ctx)?.0,
+            looked?.0,
             now.elapsed().as_millis()
         );
     }
@@ -156,7 +159,7 @@ fn croc_start(
                 let now = Instant::now();
 
                 terminal.draw(|e| {
-                    tui.scroll.scroll_right(e.size().width);
+                    tui.scroll.scroll_right(e.area().width);
                     tui.scroll_code_block_and_render(e, now)
                 })?;
             }
@@ -175,6 +178,27 @@ fn croc_start(
 }
 
 fn look(ctx: &Context) -> Result<(String, String)> {
+    if let Some(ident) = &ctx.args.function {
+        let filter = ImplFilter {
+            trait_name: ctx.args.trait_impl.as_deref(),
+            impl_for: ctx.args.impl_for.as_deref(),
+        };
+        let msg = match (filter.trait_name, filter.impl_for) {
+            (Some(trait_name), Some(ty)) => {
+                format!(
+                    "Expanding function: {} in impl {} for {}",
+                    ident, trait_name, ty
+                )
+            }
+            (Some(trait_name), None) => {
+                format!("Expanding function: {} in impl {}", ident, trait_name)
+            }
+            (None, Some(ty)) => format!("Expanding function: {} in impls for {}", ident, ty),
+            (None, None) => format!("Expanding function: {}", ident),
+        };
+        return Ok((ctx.c_func(ident, filter)?, msg));
+    }
+
     if let Some(ident) = &ctx.args.trait_impl {
         let msg: String;
         if let Some(struct_ident) = &ctx.args.impl_for {
@@ -187,10 +211,6 @@ fn look(ctx: &Context) -> Result<(String, String)> {
 
     if let Some(ident) = &ctx.args.structure {
         return Ok((ctx.c_struct(ident)?, format!("Expanding struct: {}", ident)));
-    }
-
-    if let Some(ident) = &ctx.args.function {
-        return Ok((ctx.c_func(ident)?, format!("Expanding function: {}", ident)));
     }
 
     // Did not find anything
@@ -208,5 +228,5 @@ fn end(terminal: &mut CrocTerminal) -> Result<()> {
 }
 
 fn error_other(msg: String) -> Error {
-    Error::new(ErrorKind::Other, msg)
+    Error::other(msg)
 }
